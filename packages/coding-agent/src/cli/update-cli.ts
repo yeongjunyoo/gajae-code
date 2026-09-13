@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { $which, APP_NAME, isCompiledBinary, isEnoent, redactCrashSecrets, VERSION } from "@gajae-code/utils";
 import { $ } from "bun";
@@ -753,11 +754,30 @@ function formatBackupCleanupWarning(backupPath: string, err: unknown): string {
 	return `Installed update, but could not remove backup file ${backupPath}: ${err}. You can delete it manually after closing shells or antivirus processes that may still hold it.`;
 }
 
+function scheduleWindowsBackupCleanup(backupPath: string): void {
+	// A running Windows executable keeps its file handle open after rename.
+	// Defer removal until this process has exited instead of reporting a failed update.
+	if (process.platform !== "win32") return;
+	const command =
+		"$ErrorActionPreference = 'SilentlyContinue'; Start-Sleep -Milliseconds 500; Remove-Item -LiteralPath '" +
+		backupPath.replace(/'/g, "''") +
+		"' -Force";
+	const child = spawn(
+		"powershell.exe",
+		["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", command],
+		{ detached: true, stdio: "ignore", windowsHide: true },
+	);
+	child.unref();
+}
+
 async function cleanupVerifiedBackup(backupPath: string): Promise<string | undefined> {
 	try {
 		await unlinkIfExists(backupPath);
 		return undefined;
 	} catch (err) {
+		if (process.platform === "win32") {
+			scheduleWindowsBackupCleanup(backupPath);
+		}
 		return formatBackupCleanupWarning(backupPath, err);
 	}
 }
